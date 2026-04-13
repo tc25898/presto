@@ -354,6 +354,59 @@ public abstract class AbstractTestNativeAggregations
         assertQuery("SELECT orderkey, multimap_agg(linenumber % 3, discount) FROM lineitem GROUP BY 1");
     }
 
+    @Test
+    public void testQDigestFunctions()
+    {
+        // qdigest_agg(x) over each supported numeric type: bigint, double, real.
+        assertQuerySucceeds("SELECT qdigest_agg(orderkey) FROM orders");
+        assertQuerySucceeds("SELECT qdigest_agg(totalprice) FROM orders");
+        assertQuerySucceeds("SELECT qdigest_agg(cast(totalprice as REAL)) FROM orders");
+
+        // qdigest_agg(x, w) and qdigest_agg(x, w, accuracy).
+        assertQuerySucceeds("SELECT qdigest_agg(totalprice, 1) FROM orders");
+        assertQuerySucceeds("SELECT qdigest_agg(totalprice, custkey) FROM orders");
+        assertQuerySucceeds("SELECT qdigest_agg(totalprice, 1, 0.01) FROM orders");
+        assertQuerySucceeds("SELECT clerk, qdigest_agg(totalprice, 1, 0.005) FROM orders GROUP BY 1");
+
+        // merge(qdigest) over per-group digests, projected through value_at_quantile.
+        assertQuerySucceeds("SELECT value_at_quantile(merge(d), 0.5) FROM (SELECT clerk, qdigest_agg(totalprice) AS d FROM orders GROUP BY clerk)");
+
+        // value_at_quantile: deterministic on small VALUES inputs across bigint, double, real.
+        assertQuery(
+                "SELECT value_at_quantile(qdigest_agg(v), 0.5) FROM (VALUES 1, 2, 3, 4, 5) AS t(v)",
+                "SELECT 3");
+        assertQuery(
+                "SELECT value_at_quantile(qdigest_agg(cast(v as DOUBLE)), 0e0) FROM (VALUES 1, 2, 3, 4, 5) AS t(v)",
+                "SELECT cast(1 as DOUBLE)");
+        assertQuery(
+                "SELECT value_at_quantile(qdigest_agg(cast(v as REAL)), 1e0) FROM (VALUES 1, 2, 3, 4, 5) AS t(v)",
+                "SELECT cast(5 as REAL)");
+        assertQuerySucceeds("SELECT value_at_quantile(qdigest_agg(totalprice), 0.5) FROM orders");
+
+        // values_at_quantiles: deterministic small input, plus shape parity on TPC-H scale.
+        assertQuery(
+                "SELECT values_at_quantiles(qdigest_agg(v), ARRAY[0e0, 0.5e0, 1e0]) FROM (VALUES 1, 2, 3, 4, 5) AS t(v)",
+                "SELECT ARRAY[1, 3, 5]");
+        assertQuery(
+                "SELECT cardinality(values_at_quantiles(qdigest_agg(totalprice), ARRAY[0.1e0, 0.5e0, 0.9e0, 0.99e0])) FROM orders",
+                "SELECT 4");
+        assertQuerySucceeds("SELECT values_at_quantiles(qdigest_agg(totalprice), ARRAY[0.25e0, 0.5e0, 0.75e0]) FROM orders");
+
+        // quantile_at_value: round-trip on small VALUES, plus large-input smoke test.
+        assertQuery(
+                "SELECT quantile_at_value(qdigest_agg(v), 3) FROM (VALUES 1, 2, 3, 4, 5) AS t(v)",
+                "SELECT cast(0.5 as DOUBLE)");
+        assertQuerySucceeds("SELECT quantile_at_value(qdigest_agg(totalprice), 100000e0) FROM orders");
+
+        // scale_qdigest: scale by 1.0 must preserve quantile values; non-unit scales smoke-tested on TPC-H.
+        assertQuery(
+                "SELECT value_at_quantile(scale_qdigest(qdigest_agg(v), 1e0), 0.5e0) FROM (VALUES 1, 2, 3, 4, 5) AS t(v)",
+                "SELECT 3");
+        assertQuerySucceeds("SELECT value_at_quantile(scale_qdigest(qdigest_agg(totalprice), 2e0), 0.5e0) FROM orders");
+        assertQuerySucceeds("SELECT value_at_quantile(scale_qdigest(qdigest_agg(cast(totalprice as REAL)), 0.5e0), 0.9e0) FROM orders");
+        assertQuerySucceeds("SELECT value_at_quantile(scale_qdigest(qdigest_agg(orderkey), 3e0), 0.5e0) FROM orders");
+    }
+
     @Test(dataProvider = "exchangeEncodingProvider")
     public void testMarkDistinct(String exchangeEncoding)
     {
